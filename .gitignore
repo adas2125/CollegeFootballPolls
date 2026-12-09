@@ -2,3 +2,4 @@
 output/*.json
 data/*.json
 model_data/*.json
+data/*.csv
