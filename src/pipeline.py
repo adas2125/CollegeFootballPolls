@@ -1,11 +1,11 @@
 import argparse
+import json
 from pathlib import Path
 import yaml
 import numpy as np
 from data import group_by_week, load_season, load_initial_elo_ratings
-from elo import home_win_probability, temporal_k, build_preweek_states
-from predictor import predictor_model_inference, load_predictor_model
-from plotting import plot_distribution, plot_distribution_boxplot
+from elo import home_win_probability, ranking_k_factor, build_preweek_states
+from plotting import calculate_late_shares, plot_distribution, plot_distribution_boxplot
 from evaluation import measure_schedule_validity
 from simulation import playoff_qualifiers, simulate_rem_games
 
@@ -22,7 +22,7 @@ def jsd(reward_dist_given_home_win, reward_dist_given_away_win, home_win_prob):
     second_term = home_win_prob * calculate_entropy(reward_dist_given_home_win) + (1.0 - home_win_prob) * calculate_entropy(reward_dist_given_away_win)
     return (1/ np.log(2.0)) * (calculate_entropy(first_term) - second_term) 
 
-def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ratings_before_week, config, predictor_model):
+def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ratings_before_week, config):
     """
     Arguments:
         - focal (src.data_cleaning.Game): the particular game whose importance we are measuring
@@ -44,21 +44,17 @@ def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ra
     team_ids = np.array(sorted(ratings_before_week))
     positions = {team: index for index, team in enumerate(team_ids)}
 
-    # starting ratings, TODO: this is what is likely causing some weird rankings
+    # starting ratings
     initial = np.array([ratings_before_week[team] for team in team_ids], dtype=float)
     predictor_initial = np.array([predictor_ratings_before_week[team] for team in team_ids], dtype=float)
-    home_elo_predictor, away_elo_predictor = predictor_initial[positions[focal.home_id]], predictor_initial[positions[focal.away_id]]
+    home_elo, away_elo = predictor_initial[positions[focal.home_id]], predictor_initial[positions[focal.away_id]]
 
-    # obtaining a single prediction
-    focal_home_win_probability = float(
-            predictor_model_inference(
-                predictor_model,
-                np.array([[home_elo_predictor]]),
-                np.array([[away_elo_predictor]]),
-                np.array([focal.neutral_site]),
-                focal.week,
-            )[0, 0]
-        )
+    # obtaining a single prediction w/ the Elo model
+    predictor_home_advantage = config["predictor"]["home_advantage_elo"]
+    focal_home_win_probability = float(home_win_probability(
+            home_elo, away_elo,
+            focal.neutral_site, predictor_home_advantage
+        ))
 
     probabilities_by_outcome = {} # forced outcome -> playoff probs
     for y in (1, 0):    # 1 - home win, 0 - away win
@@ -81,10 +77,6 @@ def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ra
             away_ratings = ratings[:, away_idx] # shape: (number of simulations, number of away teams that week)
 
             # outcome is given by our trained predictor model
-            probabilities = predictor_model_inference(
-                predictor_model, predictor_ratings[:, home_idx], predictor_ratings[:, away_idx], neutral, week
-            )
-            # probability from ratings-based Elo
             rank_expected_win_prob = home_win_probability(home_ratings, away_ratings, neutral, home_advantage)
 
             # keeping track of the feature needed for the predictor model
@@ -94,10 +86,13 @@ def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ra
             )
 
             # simulate the outcomes for this week given the forced outcome for the focal game, using model as oracle
-            outcomes = simulate_rem_games(focal, games, probabilities, y, seed, n)
+            outcomes = simulate_rem_games(focal, games, predictor_expected, y, seed, n)
 
             # updating the Elo ratings based on the simulated outcomes
-            k_factor = temporal_k(week, max(games_by_week), config["ranking"]["elo_k_factor_min"], config["ranking"]["elo_k_factor_max"])
+            k_factor = np.array([
+                ranking_k_factor(game, max(games_by_week), config)
+                for game in games
+            ])
             k_home = k_away = k_factor
 
             # Update the ratings for this week across all simulations
@@ -145,9 +140,10 @@ def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ra
         "game_id": focal.game_id, "home_team": focal.home_team, "away_team": focal.away_team,
         "ei_home": ei_home_jsd,
         "ei_away": ei_away_jsd,
+        "conference_game": focal.conference_game
     }
 
-def run_pipeline(config, predictor_model):
+def run_pipeline(config):
     """
     Replication of Algorithm 1: AllEventImportances from
     https://link.springer.com/article/10.1007/s10479-023-05540-x
@@ -163,7 +159,7 @@ def run_pipeline(config, predictor_model):
         total_weeks = all_total_weeks[year]
 
         # get cleaned games, team ids for this season
-        games, _ = load_season(raw_file, year)
+        games, team_ids = load_season(raw_file, year)
 
         team_names = {}
         for game in games:
@@ -173,12 +169,12 @@ def run_pipeline(config, predictor_model):
         grouped = group_by_week(games)
 
         # simulate the Elo ratings based on actual results during the season
-        initial_elo = load_initial_elo_ratings(raw_file)
+        initial_elo = load_initial_elo_ratings(raw_file, team_ids)
         states, predictor_states = build_preweek_states(grouped, initial_elo, config) # week -> team -> Elo rating
         all_states[year] = states
 
         # TODO: fix hard-coded relative week offset
-        for t in range(total_weeks - 10, total_weeks + 1):
+        for t in sorted(grouped):
             weekly_scores = states[t] # team_id -> Elo rating
             sorted_teams = sorted(weekly_scores.items(), key=lambda x: (-x[1], x[0])) 
 
@@ -189,7 +185,7 @@ def run_pipeline(config, predictor_model):
 
             # Analyze only this week's games using this week's starting ratings.
             for game in grouped[t]:
-                row = estimate_ei_for_game(game, grouped, states[t], predictor_states[t], config, predictor_model)
+                row = estimate_ei_for_game(game, grouped, states[t], predictor_states[t], config)
                 # T is 0; the ten preceding weeks are -10 through -1.
                 row["relative_week"] = t - total_weeks
                 row["home_preweek_rank"] = preweek_rank[game.home_id]
@@ -210,7 +206,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config_dir", type=str, default="configs", help="Path to the configuration file")
     parser.add_argument("--output", type=str, default="output", help="Path to the output directory")
-    parser.add_argument("--model", type=str, default="model_data/game_predictor.joblib", help="Path to the predictor model")
     args = parser.parse_args()
 
     # create the output directory
@@ -221,8 +216,6 @@ if __name__ == "__main__":
     file_order = {config_file.stem: yaml.safe_load(open(config_file, "r").read())["metadata"]["name"] for config_file in Path(args.config_dir).glob("*.yaml")}
     file_order = dict(sorted(file_order.items()))
 
-    predictor_model = load_predictor_model(args.model)
-
     all_game_rows = {}
     all_final_ratings = {}
     for config_file in Path(args.config_dir).glob("*.yaml"):
@@ -230,7 +223,7 @@ if __name__ == "__main__":
         with open(config_file, "r") as f:
             config = yaml.safe_load(f.read())
         # running for that configuration
-        game_rows, all_states = run_pipeline(config, predictor_model)
+        game_rows, all_states = run_pipeline(config)
         all_game_rows[file_order[config_file.stem]] = game_rows
         all_final_ratings[config_file.stem] = all_states
 
@@ -238,3 +231,12 @@ if __name__ == "__main__":
     plot_distribution(all_game_rows, OUTPUT_DIR)
     plot_distribution_boxplot(all_game_rows, OUTPUT_DIR)
     measure_schedule_validity(all_final_ratings, args.config_dir)
+    late_shares = calculate_late_shares(all_game_rows)
+
+    # saving to avoid rerunning simulation each time
+    with open(OUTPUT_DIR / "all_game_rows.json", "w") as f:
+        json.dump(all_game_rows, f, indent=2)
+
+    with open(OUTPUT_DIR / "all_final_ratings.json", "w") as f:
+        json.dump(all_final_ratings, f, indent=2)
+
