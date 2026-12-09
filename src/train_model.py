@@ -1,28 +1,37 @@
 # other third-party libs
 from pathlib import Path
-import joblib
 import pandas as pd
+import numpy as np
 
 # importing model libraries
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, balanced_accuracy_score, roc_auc_score
+from sklearn.metrics import brier_score_loss, balanced_accuracy_score, roc_auc_score, confusion_matrix
 from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 # custom imports
-from data import load_season, group_by_week
+from data import load_season, group_by_week, load_initial_elo_ratings
 from elo import home_win_probability, batch_update_week
 
 # training configuration
-ALL_SEASONS = [2016, 2017, 2018, 2019, 2021]    # not used in EI calculation
 TRAIN_DATA_DIR = Path("model_data")
 MODEL_PATH = TRAIN_DATA_DIR / "game_predictor.joblib"
 FEATURES = ["elo_diff", "neutral_site", "week"]
 
-# Elo rating system parameters
-K_FACTOR = 20.0
+# Transfer data to incoporate cluster information
+TRANSFER_DATA = "data/team_transfer_clusters.csv"
+CLUSTER_COLUMNS = ["home_cluster", "away_cluster"]
+
+# Fixed Elo parameters
+K_FACTOR = 100.0
 HOME_ADVANTAGE = 65.0
+
+CONSIDER_CLUSTERS = False    # TOGGLE SWITCH
+if CONSIDER_CLUSTERS:
+    ALL_SEASONS = [2021, 2022, 2023, 2024]
+else:
+    ALL_SEASONS = [2016, 2017, 2018, 2019, 2021] # not used in EI calculation
 
 def batch_update_week(ratings, games, outcomes, k_factor, home_advantage):
     """
@@ -50,27 +59,46 @@ def batch_update_week(ratings, games, outcomes, k_factor, home_advantage):
 
 
 if __name__ == "__main__":
+    # reading in the cluster data
+    transfers = pd.read_csv(TRANSFER_DATA, dtype={"season": int})
+    cluster_by_team = transfers.set_index(["season", "team"])["cluster"].to_dict()
+
     seasons = []
     for year in ALL_SEASONS:
         # loading the games in the season
         games, team_ids = load_season(TRAIN_DATA_DIR / f"games_{year}.json", year)
         grouped_games = group_by_week(games)
 
-        # initial ratings: all teams start with 1500 Elo points
+        # obtaining the initial Elo ratings for the season
         # inspired by: https://www.stat.cmu.edu/cmsac/football/2-elo-intro.html
-        ratings = {team_id: 1500.0 for team_id in team_ids}
+        season_path = TRAIN_DATA_DIR / f"games_{year}.json"
+        games, team_ids = load_season(season_path, year)
+        # obtaining ratings for teams in team_ids
+        ratings = load_initial_elo_ratings(season_path, team_ids)
 
         rows = []
         for week, games_in_week in grouped_games.items():
             # Capture pregame features
             for game in games_in_week:
                 # capturing features for the current game & outcome
-                rows.append({
-                    "season": year, "week": week,
-                    "elo_diff": ratings[game.home_id] - ratings[game.away_id],
-                    "neutral_site": int(game.neutral_site),
-                    "home_win": int(game.home_points > game.away_points)
-                })
+                if CONSIDER_CLUSTERS:
+                    cluster_home = cluster_by_team.get((year, game.home_team), "unknown")
+                    cluster_away = cluster_by_team.get((year, game.away_team), "unknown")
+                    rows.append({
+                        "season": year, "week": week,
+                        "elo_diff": ratings[game.home_id] - ratings[game.away_id],
+                        "neutral_site": int(game.neutral_site),
+                        "home_cluster": cluster_home,
+                        "away_cluster": cluster_away,
+                        "home_win": int(game.home_points > game.away_points)
+                    })
+                else:
+                    rows.append({
+                        "season": year, "week": week,
+                        "elo_diff": ratings[game.home_id] - ratings[game.away_id],
+                        "neutral_site": int(game.neutral_site),
+                        "home_win": int(game.home_points > game.away_points)
+                    })
 
             # storing the outcomes for each game for the current week
             outcomes = {game.game_id: int(game.home_points > game.away_points) for game in games_in_week}
@@ -81,7 +109,11 @@ if __name__ == "__main__":
         seasons.append(pd.DataFrame(rows))
 
     data = pd.concat(seasons, ignore_index=True)
-    X, y, groups = data[FEATURES], data["home_win"], data["season"]
+    if CONSIDER_CLUSTERS:
+        X = pd.get_dummies(data[FEATURES + CLUSTER_COLUMNS], columns=CLUSTER_COLUMNS, dtype=float)
+    else:
+        X = data[FEATURES]
+    y, groups = data["home_win"], data["season"]
 
     # performing cross-validation
     scores = []
@@ -103,6 +135,7 @@ if __name__ == "__main__":
             "brier_score": brier_score_loss(actual, probabilities),
             "balanced_accuracy": balanced_accuracy_score(actual, probabilities >= 0.5),
             "roc_auc": roc_auc_score(actual, probabilities),
+            "confusion_matrix": confusion_matrix(actual, probabilities >= 0.5).tolist()
         })
 
     print(f"CV results for the trained model:")
@@ -110,6 +143,10 @@ if __name__ == "__main__":
     print(results)
     print("Mean metrics:")
     print(results[["balanced_accuracy", "roc_auc", "brier_score"]].mean())
+    print("Confusion matrices:")
+    for i, row in results.iterrows():
+        print(f"Season {row['holdout_season']}:")
+        print(np.array(row["confusion_matrix"]))
 
     # Fit the model on the entire dataset and save it
     final_model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
@@ -138,6 +175,7 @@ if __name__ == "__main__":
             "brier_score": brier_score_loss(actual, home_win_prob),
             "balanced_accuracy": balanced_accuracy_score(actual, home_win_prob >= 0.5),
             "roc_auc": roc_auc_score(actual, home_win_prob),
+            "confusion_matrix": confusion_matrix(actual, home_win_prob >= 0.5).tolist()
         })
 
     baseline_results = pd.DataFrame(baseline_scores).sort_values("holdout_season")
@@ -145,3 +183,7 @@ if __name__ == "__main__":
     print(baseline_results)
     print("Mean metrics:")
     print(baseline_results[["balanced_accuracy", "roc_auc", "brier_score"]].mean())
+    print("Confusion matrices:")
+    for i, row in baseline_results.iterrows():
+        print(f"Season {row['holdout_season']}:")
+        print(np.array(row["confusion_matrix"]))
