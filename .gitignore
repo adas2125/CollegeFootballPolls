@@ -4,3 +4,4 @@ data/*.json
 model_data/*.json
 data/*.csv
 src/__pycache__
+rq3/
