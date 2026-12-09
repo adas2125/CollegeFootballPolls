@@ -1,0 +1,25 @@
+metadata:
+  name: "Nonconference Elo"
+
+ranking:
+  initial_elo: 1500.0
+  home_advantage_elo: 65.0
+  elo_k_factor_min: 175.0
+  elo_k_factor_max: 175.0
+  nonconference_multiplier: 2.0
+
+simulation:
+  playoff_field_size: 12
+  simulation_count_per_forced_outcome: 1000
+  random_seed: 0
+  
+data:
+  final_full_slate_weeks: {2022: 13, 2023: 13, 2024: 14}
+  raw_files:
+    2022: data/games_2022.json
+    2023: data/games_2023.json
+    2024: data/games_2024.json
+
+predictor:
+  k_factor: 100.0
+  home_advantage_elo: 65.0
