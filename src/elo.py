@@ -32,6 +32,25 @@ def temporal_k(week, total_weeks, k_min, k_max, exponent=2.0):
     progress = (week - 1) / (total_weeks - 1)
     return k_min + (k_max - k_min) * progress**exponent
 
+def ranking_k_factor(game, total_weeks, config):
+    """
+    Driver function which computes the appropriate Elo k-factor
+    adjusted temporally or for non-conference depending on 
+    the supplied configuration (config).
+    """
+    # computes the Elo k-factor
+    k = temporal_k(
+        game.week, total_weeks,
+        config["ranking"]["elo_k_factor_min"],
+        config["ranking"]["elo_k_factor_max"]
+    )
+
+    # adjusts the rating for non-conference opponents
+    if game.conference_game is False:
+        k *= config["ranking"].get("nonconference_multiplier", 1.0)
+        
+    return k
+
 def batch_update_week(ratings, games, outcomes, config, games_by_week, total_weeks, mode="default"):
     """
     Arguments:
@@ -66,11 +85,7 @@ def batch_update_week(ratings, games, outcomes, config, games_by_week, total_wee
         else:
             # default mode uses temporal k-factor; temporal is normal k-factor if 
             # elo_k_factor_min = elo_k_factor_max
-            k_factor = temporal_k(
-                game.week, total_weeks,
-                config["ranking"]["elo_k_factor_min"],
-                config["ranking"]["elo_k_factor_max"]
-            )
+            k_factor = ranking_k_factor(game, total_weeks, config)
             k_home = k_away = k_factor
 
         # standard ELO update (inspired by https://github.com/fivethirtyeight/nfl-elo-game/blob/master/forecast.py)
@@ -95,7 +110,7 @@ def build_preweek_states(games_by_week, initial_ratings, config):
     """
     # handling separate predictor ratings, so we can make use of its model
     ratings = initial_ratings.copy()
-    predictor_ratings = {team: config["predictor"]["initial_elo"] for team in initial_ratings}
+    predictor_ratings = initial_ratings.copy()
     states, predictor_states = {}, {}
 
     for week, games in games_by_week.items():

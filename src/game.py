@@ -13,3 +13,4 @@ class CollegeFootballGame:
     away_id: int
     away_team: str
     away_points: int
+    conference_game: bool
