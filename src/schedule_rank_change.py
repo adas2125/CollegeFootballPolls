@@ -147,7 +147,7 @@ def build_custom_teams(model_rows, feature_columns, training_seasons):
 
     # features for constructing opponent profiles
     opponent_columns = [column for column in feature_columns if column.startswith("opp_") and not column.startswith("opp_rank_")]
-    training_rows = model_rows[model_rows["season"].isin(training_seasons) & model_rows["season"] < SEASON_TO_STUDY]    # excluding 2024 data
+    training_rows = model_rows[(model_rows["season"] < SEASON_TO_STUDY) & model_rows["season"].isin(training_seasons)]    # excluding 2024 data
 
     # consider the season before to set the profiles
     profile_season = SEASON_TO_STUDY - 1
