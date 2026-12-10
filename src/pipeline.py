@@ -172,22 +172,21 @@ def run_pipeline(config):
 
         # simulate the Elo ratings based on actual results during the season
         initial_elo = load_initial_elo_ratings(raw_file, team_ids)
-        states, predictor_states = build_preweek_states(grouped, initial_elo, config) # week -> team -> Elo rating
+        states, predictor_states = build_preweek_states(grouped, initial_elo, config) # week -> team -> Elo rating for all weeks
         all_states[year] = states
 
         for t in sorted(grouped):
             weekly_scores = states[t] # team_id -> Elo rating
-            sorted_teams = sorted(weekly_scores.items(), key=lambda x: (-x[1], x[0])) 
+            sorted_teams = sorted(weekly_scores.items(), key=lambda x: (-x[1], x[0])) # based on Elo rating in desc. order
 
             preweek_rank = {
                 team_id: rank
-                for rank, (team_id, rating) in enumerate(sorted_teams, start=1)
+                for rank, (team_id, _) in enumerate(sorted_teams, start=1)
             }
 
             # Analyze only this week's games using this week's starting ratings.
             for game in grouped[t]:
                 row = estimate_ei_for_game(game, grouped, states[t], predictor_states[t], config)
-                # T is 0; the ten preceding weeks are -10 through -1.
                 row["relative_week"] = t - total_weeks
                 row["home_preweek_rank"] = preweek_rank[game.home_id]
                 row["away_preweek_rank"] = preweek_rank[game.away_id]
