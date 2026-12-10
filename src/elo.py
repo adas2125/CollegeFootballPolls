@@ -1,4 +1,5 @@
 import numpy as np
+import random
 
 def home_win_probability(home_elo, away_elo, neutral_site, home_advantage):
     """
@@ -51,14 +52,13 @@ def ranking_k_factor(game, total_weeks, config):
         
     return k
 
-def batch_update_week(ratings, games, outcomes, config, games_by_week, total_weeks, mode="default"):
+def batch_update_week(ratings, games, outcomes, config, total_weeks, mode="default"):
     """
     Arguments:
         - ratings (dict): IDs -> current ratings (float)
         - games (list): list of CollegeFootballGame objects for the current week
         - outcomes (dict): gameID -> outcome (float); outcome is 1.0 if home team wins, 0.0 if away team wins
         - config (dict)
-        - games_by_week (dict): week number -> list of CollegeFootballGame objects
         - total_weeks (int): total number of weeks in the season
         - mode (str): either "default" or "predictor"
     Returns:
@@ -89,7 +89,6 @@ def batch_update_week(ratings, games, outcomes, config, games_by_week, total_wee
             k_home = k_away = k_factor
 
         # standard ELO update (inspired by https://github.com/fivethirtyeight/nfl-elo-game/blob/master/forecast.py)
-        # TODO: later incorporate margin of victory into the ELO update
         shift_home = k_home * (outcomes[game.game_id] - probability)
         shift_away = k_away * (outcomes[game.game_id] - probability)
         updated[game.home_id] += shift_home
@@ -123,7 +122,21 @@ def build_preweek_states(games_by_week, initial_ratings, config):
             outcomes[game.game_id] = int(game.home_points > game.away_points)
 
         # updating the ratings for this week based on outcomes
-        ratings = batch_update_week(ratings, games, outcomes, config, games_by_week, max(games_by_week))
-        predictor_ratings = batch_update_week(predictor_ratings, games, outcomes, config, games_by_week, max(games_by_week), "predictor")
+        ratings = batch_update_week(ratings, games, outcomes, config, max(games_by_week))
+        predictor_ratings = batch_update_week(predictor_ratings, games, outcomes, config, max(games_by_week), "predictor")
 
     return states, predictor_states
+
+if __name__ == "__main__":
+    # simple manual unit test to test home_win_probability and how it is called
+    home_rating = 1500
+    away_rating = 2000
+    probability = home_win_probability(home_rating, away_rating, neutral_site = False, home_advantage = 65.0)
+    assert probability < 0.5, "Home win probability should be below 0.5 for the lower-rated home team"
+
+    # intialize array of home ratings of size (100, 20)
+    home_ratings = np.full((100, 20), 1500.0)
+    away_ratings = np.full((100, 20), 2000.0)
+    probabilities = home_win_probability(home_ratings, away_ratings, neutral_site = False, home_advantage = 65.0)
+    for item in probabilities.flatten():
+        assert item == probability, "Vectorized home win probabilities should match the scalar probability"
