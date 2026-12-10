@@ -76,6 +76,8 @@ def estimate_ei_for_game(focal, games_by_week, ratings_before_week, predictor_ra
             home_ratings = ratings[:, home_idx] # shape: (number of simulations, number of home teams that week)
             away_ratings = ratings[:, away_idx] # shape: (number of simulations, number of away teams that week)
 
+            # above are vectorized operations, I test this in unit test in src/elo.py
+
             # outcome is given by our trained predictor model
             rank_expected_win_prob = home_win_probability(home_ratings, away_ratings, neutral, home_advantage)
 
@@ -173,7 +175,6 @@ def run_pipeline(config):
         states, predictor_states = build_preweek_states(grouped, initial_elo, config) # week -> team -> Elo rating
         all_states[year] = states
 
-        # TODO: fix hard-coded relative week offset
         for t in sorted(grouped):
             weekly_scores = states[t] # team_id -> Elo rating
             sorted_teams = sorted(weekly_scores.items(), key=lambda x: (-x[1], x[0])) 
